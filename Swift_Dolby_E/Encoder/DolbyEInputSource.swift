@@ -25,7 +25,7 @@ final class DolbyEInputSource {
             let audioURL = try DolbyEMasterProbe.resolveDAMFMember(descriptor: url, name: descriptor.audio, kind: "audio")
             let metadataURL = try DolbyEMasterProbe.resolveDAMFMember(descriptor: url, name: descriptor.metadata, kind: "metadata")
             let source = try DolbyECAFReader(url: audioURL)
-            self.scene = try DolbyEAtmosMetadata.damf(DolbyEAtmosMetadata.text(metadataURL), beds: descriptor.beds,
+            self.scene = try DolbyEAtmosMetadata.damf(url: metadataURL, beds: descriptor.beds,
                 objects: descriptor.objects, channels: source.info.channelCount, channelOrder: descriptor.channelOrder)
             self.info = source.info; self.caf = source; self.wave = nil; self.iab = nil
             let descriptorText = try DolbyEAtmosMetadata.text(url)
@@ -36,7 +36,7 @@ final class DolbyEInputSource {
             let source = try WavePCMReader(url: url)
             self.info = source.info; self.wave = source; self.caf = nil; self.iab = nil; self.dependencies = [url]; self.embeddedFrameRate = nil
             if let xml = try source.metadataStream("axml"), source.info.hasADM {
-                self.scene = try DolbyEAtmosMetadata.adm(stream: xml, chna: source.metadataChunk("chna"), channels: source.info.channelCount)
+                self.scene = try DolbyEAtmosMetadata.adm(stream: xml, chna: source.metadataChunk("chna"), channels: source.info.channelCount, timeline: DolbyEAtmosTimeline())
             } else { self.scene = nil }
         }
         guard info.sampleRate == 48000, info.frameCount > 0 else { throw DolbyEError.unsupported("master audio must be nonempty 48 kHz PCM") }
@@ -71,7 +71,7 @@ final class DolbyEInputSource {
         var pcm = try wave?.read(maxFrames: maxFrames) ?? caf!.read(maxFrames: maxFrames)
         pcm += repeatElement(Float(0), count: maxFrames * info.channelCount - pcm.count)
         let inputs: [DolbyED2SpatialInput]
-        if let scene {
+        if let scene = try scene?.window(at: start, frames: maxFrames) {
             let mapped = Set(scene.tracks.map(\.channel)).union(scene.ignoredChannels)
             for channel in 0..<info.channelCount where !mapped.contains(channel) {
                 for frame in 0..<maxFrames where pcm[frame * info.channelCount + channel] != 0 {
@@ -156,7 +156,7 @@ enum DolbyEEncodingRouter: Codable, Sendable {
         case .pcm(var router):
             let result = try router.route(pcm); self = .pcm(router); return result
         case .atmosphere(var renderer):
-            guard let scene = source.scene else { throw DolbyEError.malformed("Atmos metadata disappeared on resume") }
+            guard let scene = try source.scene?.window(at: position, frames: pcm.count / source.info.channelCount) else { throw DolbyEError.malformed("Atmos metadata disappeared on resume") }
             let result = try renderer.render(pcm, scene: scene, at: position); self = .atmosphere(renderer); return result
         }
     }

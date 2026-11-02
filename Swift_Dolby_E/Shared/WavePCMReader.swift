@@ -50,6 +50,8 @@ public final class WavePCMReader {
             var format: Data?
             var audio: (offset: UInt64, bytes: UInt64)?
             var extendedDataSize: UInt64?
+            var extendedTable: (offset: UInt64, count: UInt64)?
+            var tablePositions: [String: UInt64] = [:]
             var sawDS64 = false
             var adm = false, chna = false, dbmd = false
             var metadata: [String: (UInt64, UInt64)] = [:]
@@ -61,10 +63,32 @@ public final class WavePCMReader {
                 let start = cursor + 8
                 let length: UInt64
                 if shortLength == UInt64(UInt32.max) {
-                    guard name == "data", let extendedDataSize else {
-                        throw DolbyEError.unsupported("unresolved RF64 extended chunk size for \(name)")
+                    if name == "data", let extendedDataSize {
+                        length = extendedDataSize
+                    } else {
+                        // Repeated FourCCs consume their ds64 entries in order.
+                        // Keep the table on disk even when it is itself large.
+                        var resolved: UInt64?
+                        if let table = extendedTable {
+                            var index = tablePositions[name] ?? 0
+                            while index < table.count, resolved == nil {
+                                let count = Int(min(4096, table.count - index))
+                                let entries = try readBytes(file, at: table.offset + index * 12, count: count * 12)
+                                for entry in 0..<count {
+                                    if try entries.ascii(at: entry * 12, count: 4) == name {
+                                        resolved = try entries.integer(at: entry * 12 + 4, bytes: 8)
+                                        tablePositions[name] = index + UInt64(entry) + 1
+                                        break
+                                    }
+                                }
+                                index += UInt64(count)
+                            }
+                        }
+                        guard let resolved else {
+                            throw DolbyEError.unsupported("unresolved RF64 extended chunk size for \(name)")
+                        }
+                        length = resolved
                     }
-                    length = extendedDataSize
                 } else {
                     length = shortLength
                 }
@@ -87,6 +111,7 @@ public final class WavePCMReader {
                     }
                     limit = riffSize + 8
                     extendedDataSize = try ds.integer(at: 8, bytes: 8)
+                    extendedTable = (start + 28, tableCount)
                     sawDS64 = true
                 case "fmt ":
                     guard format == nil, length >= 16, length <= 65536 else {

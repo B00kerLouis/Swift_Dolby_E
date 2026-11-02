@@ -80,6 +80,11 @@ Read source audio directly from its original storage. Output formats are `pcm`
 Processing uses bounded reads, stateful DSP, durable job checkpoints and atomic
 publication without overwriting an existing destination.
 
+Long ADM BWF/RF64/BW64 masters support non-audio `ds64` extended chunk sizes.
+ADM and DAMF event timelines use bounded parsing and job-local metadata indexes
+on disk; IAB reads one frame at a time. Source audio remains at its original path,
+and rendering retains sample-accurate motion when seeking or resuming.
+
 - Dolby E programme configurations: `5.1+2`, `7.1-scrn`, and low-level `8x1`.
   The `+2` is an independent Stereo programme; Screen uses extra front channels.
 - ED2 file encoding currently routes a 5.1.2 bed plus eight aggregate object slots

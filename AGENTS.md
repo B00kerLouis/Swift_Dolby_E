@@ -84,6 +84,15 @@ belong to one job and are not Sendable. Only immutable/value DSP data crosses
 workers. No global mutable codec state. Worker budgets are bounded with ordered
 results, shared across both ED2cores; higher concurrency is not assumed faster.
 
+RF64/BW64 sentinel sizes resolve through ds64, including ordered repeated FourCC
+table entries. ADM XML tokens and DAMF metadata lines stream in bounded buffers;
+timed events use job-local disk indexes and bounded render windows retaining two
+predecessors for exact interpolation. Index handles never cross DSP workers.
+Only metadata is spooled; source PCM stays in place. Scratch indexes are removed
+on normal release and rebuilt from source dependencies when resuming; codec and
+router checkpoint formats remain unchanged. IAB continues to index and decode one
+bounded IAFrame at a time. Every bounded physical read drains temporary Cocoa data.
+
 On macOS14+ use the original SwiftData schema/stores. macOS12/13 uses a separate
 Core Data `*.compat.store` for bounded job records; import active records into
 SwiftData once on upgrade. Managed objects stay on their owning context queue;

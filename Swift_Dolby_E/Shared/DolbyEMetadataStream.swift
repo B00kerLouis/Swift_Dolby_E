@@ -27,10 +27,12 @@ final class DolbyEMetadataStream: InputStream {
         guard state == .open, len > 0 else { return state == .error ? -1 : 0 }
         if position == range.upperBound { state = .atEnd; return 0 }
         do {
-            let count = Int(min(UInt64(min(len, 65536)), range.upperBound - position))
-            let bytes = try readBytes(file, at: position, count: count)
-            bytes.copyBytes(to: buffer, count: count); position += UInt64(count)
-            return count
+            return try autoreleasepool {
+                let count = Int(min(UInt64(min(len, 65536)), range.upperBound - position))
+                let bytes = try readBytes(file, at: position, count: count)
+                bytes.copyBytes(to: buffer, count: count); position += UInt64(count)
+                return count
+            }
         } catch { failure = error; state = .error; return -1 }
     }
     deinit { try? file.close() }

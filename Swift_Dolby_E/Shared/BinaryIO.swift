@@ -36,6 +36,10 @@ extension Data {
 
 /// Each read is bounded by its caller. Chunk sizes from an untrusted file must be checked first.
 func readBytes(_ handle: FileHandle, at offset: UInt64, count: Int) throws -> Data {
+    try autoreleasepool { try readOwnedBytes(handle, at: offset, count: count) }
+}
+
+private func readOwnedBytes(_ handle: FileHandle, at offset: UInt64, count: Int) throws -> Data {
     guard count >= 0, count <= 16 * 1024 * 1024 else {
         throw DolbyEError.malformed("read exceeds 16 MiB parser bound")
     }

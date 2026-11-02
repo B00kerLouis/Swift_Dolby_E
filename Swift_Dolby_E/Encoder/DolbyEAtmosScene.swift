@@ -46,6 +46,18 @@ struct DolbyEAtmosEvent: Sendable {
     let sample: UInt64
     let ramp: UInt64
     let value: DolbyEAtmosValue
+
+    func validate(channel: Int) throws {
+        guard value.x.isFinite, value.y.isFinite, value.z.isFinite,
+              (-1...1).contains(value.x), (-1...1).contains(value.y), (-1...1).contains(value.z) else {
+            throw DolbyEError.malformed("Atmos track \(channel), sample \(sample): position [\(value.x), \(value.y), \(value.z)] exceeds the room")
+        }
+        guard value.gain.isFinite, value.gain >= 0, (0...1).contains(value.spread), (0...1).contains(value.decorrelation),
+              value.snapTolerance == nil || (0...1).contains(value.snapTolerance!),
+              value.zones == nil || (value.zones!.count == 9 && value.zones!.allSatisfy({ $0.isFinite && (0...1).contains($0) })) else {
+            throw DolbyEError.malformed("invalid spatial event on track \(channel), sample \(sample)")
+        }
+    }
 }
 
 struct DolbyEAtmosTrack: Sendable {
@@ -55,6 +67,7 @@ struct DolbyEAtmosTrack: Sendable {
     let end: UInt64
     let gain: Double
     let events: [DolbyEAtmosEvent]
+    var eventKey: String? = nil
 
     func value(at sample: UInt64) -> DolbyEAtmosValue? {
         guard sample >= start, sample < end else { return nil }
@@ -82,25 +95,33 @@ struct DolbyEAtmosTrack: Sendable {
     }
 }
 
-struct DolbyEAtmosScene: Sendable {
+// The disk timeline and its handle belong to the input job. Rendering receives
+// a bounded value window; no file handles cross DSP workers.
+struct DolbyEAtmosScene {
     let channels: Int
     let tracks: [DolbyEAtmosTrack]
     let ignoredChannels: Set<Int>
+    var timeline: DolbyEAtmosTimeline? = nil
+
+    func window(at sample: UInt64, frames: Int) throws -> DolbyEAtmosScene {
+        guard let timeline else { return self }
+        let tracks = try tracks.map { track -> DolbyEAtmosTrack in
+            guard let key = track.eventKey else { return track }
+            let relative = sample >= track.start ? sample - track.start : 0
+            let events = try timeline.window(key: key, at: relative, frames: frames)
+            return DolbyEAtmosTrack(channel: track.channel, bed: track.bed, start: track.start,
+                end: track.end, gain: track.gain, events: events)
+        }
+        return DolbyEAtmosScene(channels: channels, tracks: tracks, ignoredChannels: ignoredChannels)
+    }
     func validate() throws {
         guard (1...256).contains(channels), !tracks.isEmpty else { throw DolbyEError.malformed("empty Atmos scene") }
         for track in tracks {
             guard (0..<channels).contains(track.channel), track.start < track.end, track.gain.isFinite, track.gain >= 0,
-                  track.bed != nil || !track.events.isEmpty else { throw DolbyEError.malformed("invalid Atmos track \(track.channel), \(channels) source channels") }
+                  track.bed != nil || !track.events.isEmpty || track.eventKey.map({ timeline?.count(key: $0) ?? 0 > 0 }) == true else { throw DolbyEError.malformed("invalid Atmos track \(track.channel), \(channels) source channels") }
             for (index, event) in track.events.enumerated() {
-                let value = event.value
-                guard value.x.isFinite, value.y.isFinite, value.z.isFinite,
-                      (-1...1).contains(value.x), (-1...1).contains(value.y), (-1...1).contains(value.z) else {
-                    throw DolbyEError.malformed("Atmos track \(track.channel), sample \(event.sample): position [\(value.x), \(value.y), \(value.z)] exceeds the room")
-                }
-                guard value.gain.isFinite, value.gain >= 0, (0...1).contains(value.spread), (0...1).contains(value.decorrelation),
-                      value.snapTolerance == nil || (0...1).contains(value.snapTolerance!),
-                      value.zones == nil || (value.zones!.count == 9 && value.zones!.allSatisfy({ $0.isFinite && (0...1).contains($0) })),
-                      index == 0 || track.events[index - 1].sample < event.sample else { throw DolbyEError.malformed("invalid spatial event on track \(track.channel), sample \(event.sample)") }
+                try event.validate(channel: track.channel)
+                guard index == 0 || track.events[index - 1].sample < event.sample else { throw DolbyEError.malformed("invalid spatial event on track \(track.channel), sample \(event.sample)") }
             }
         }
     }
