@@ -37,7 +37,7 @@ the static products.
 - Encoder file progress uses immutable Sendable snapshots on the worker, throttled
   to 5Hz plus phase/pass changes. Total progress includes analysis and encoding;
   only validated, published and durably completed output reaches 100%. Keep the
-  original no-callback API and unchanged recovery signatures. CLI displays progress
+  original no-callback API and recovery entry points. CLI displays progress
   on terminal stderr; final encode JSON requires `--json`. Release CLI uses volatile
   Core Data logging defaults to keep diagnostics in the system log, while actual
   errors remain visible. Frameworks must not change host logging settings.
@@ -52,6 +52,17 @@ Maintain signed counter continuity; do not replace it with unsigned wrap logic.
 Codec state commits only after a whole frame succeeds; ED2commits both substreams
 and metadata together. Cancelled paired reads roll back both cursors and must not
 latch as source-integrity failures. Preserve original diagnostics.
+
+Use the RDD 33 reference positions and Table 5 null intervals outside the
+complete ST 337 burst. Keep fixed payload word counts across both ED2 pairs,
+sized for the shortest edit unit at each cadence. Budget each ED2 audio core
+against its own Evolution metadata. Compressed MXF descriptors declare decoded
+ChannelCount and physical carrier BlockAlign per ST 382. Keep
+the SMPTE time address independent of the continuity counter, and use the
+same transient window sequence for spectral profiling and encoding. Keep
+transient state within its channel checkpoint. Isolate encode/loudness jobs
+from earlier codec versions. For rendered WAVE, emit mask-ordered interleaving
+only for defined speaker layouts. Playback continues to use renderer lane order.
 
 Econfigurations are5.1+2,7.1-Scrn and8x1. Current ED2file routing is5.1.2bed+
 8aggregateobjects; high QC render layouts do not imply selectable encode beds.

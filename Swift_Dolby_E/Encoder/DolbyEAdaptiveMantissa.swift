@@ -26,7 +26,7 @@ enum DolbyEAdaptiveMantissa {
         let bands: [Band]
         let bits: Int
         let error: Double
-        var refined: Bool { bands.contains { $0.precision != 0 } }
+        var refinementStart: Int? { bands.firstIndex { $0.precision != 0 } }
     }
 
     struct Quantizer: Sendable {
@@ -69,6 +69,50 @@ enum DolbyEAdaptiveMantissa {
     }
     static func quantize(_ value: Double,baseWidth: Int,precision: Int) -> Token {
         Quantizer(baseWidth:baseWidth,precision:precision).apply(value)
+    }
+
+    /// A transient segment has one threshold and may reuse masking parameters
+    /// across all subblocks. Search a bounded set of common parameter tuples.
+    static func chooseTransient(_ planners: inout [Planner], kinds: [Int], rate: DolbyEFrameRate,
+                                budget: Int, preserving prior: Selection?) throws -> Selection {
+        let headerBits = 14 + 2 * planners.count
+        guard budget >= headerBits else { throw DolbyEError.invalidArgument("short-block headers exceed the audio word budget") }
+        var best = prior.flatMap { $0.bits <= budget ? $0 : nil }
+        for spectrum in 0..<4 {
+            for model in 0..<2 {
+                for offset in [0, 3, 7] {
+                    let masking = try zip(planners, kinds).map {
+                        try DolbyESpectralAllocation.masking(exponents: $0.exponents, bandKind: $1, rate: rate,
+                            fastSpectrum: spectrum, fastOffset: offset, model: model, highPrecision: true)
+                    }
+                    func widths(_ threshold: Int) throws -> [[Int]] {
+                        try masking.map { try DolbyESpectralAllocation.bitWidths(energy: $0.energy, mask: $0.mask, threshold: threshold) }
+                    }
+                    var low = 0, high = 256
+                    while high - low > 1 {
+                        let threshold = (low + high) / 2
+                        let bits = zip(planners, try widths(threshold)).reduce(headerBits) { total, pair in
+                            total + zip(pair.0.sizes, pair.1).reduce(0) { $0 + $1.0 * $1.1 }
+                        }
+                        if bits <= budget { low = threshold } else { high = threshold }
+                    }
+                    let allocation = try widths(low)
+                    var bands: [Band] = []
+                    for (block, widths) in allocation.enumerated() {
+                        for (band, width) in widths.enumerated() {
+                            bands.append(planners[block].options(band: band, baseWidth: width)[0])
+                        }
+                    }
+                    let error = bands.reduce(0) { $0 + $1.error }
+                    if error < best?.error ?? .infinity {
+                        best = Selection(threshold: low, spectrum: spectrum, offset: offset, model: model, bands: bands,
+                            bits: bands.reduce(headerBits) { $0 + $1.bits }, error: error)
+                    }
+                }
+            }
+        }
+        guard let best else { throw DolbyEError.invalidArgument("short-block allocation cannot fit finite spectrum") }
+        return best
     }
 
     struct Planner: Sendable {
@@ -118,7 +162,46 @@ enum DolbyEAdaptiveMantissa {
             cache[key] = result
             return result
         }
+
+        /// A shared bit price can leave unspent bits when several bands
+        /// change precision at the same price. Spend those bits on individual
+        /// improvements, including the real refinement signaling cost.
+        mutating func refine(_ original: Selection, budget: Int, base: [Int]) -> Selection {
+            func header(start: Int?) -> Int {
+                start.map { 22 + 2 * (sizes.count - $0) } ?? 16
+            }
+            let choices = base.enumerated().map { options(band: $0.offset, baseWidth: $0.element) }
+            var bands = original.bands
+            var bits = original.bits
+            var start = original.refinementStart
+            while true {
+                var candidate: (index: Int, band: Band, bits: Int, start: Int?)?
+                var greatestGain = 0.0
+                for index in bands.indices {
+                    let current = bands[index]
+                    for option in choices[index] where current.error - option.error > greatestGain {
+                        var nextStart = start
+                        if option.precision != 0 { nextStart = min(start ?? index, index) }
+                        else if start == index {
+                            nextStart = bands.indices.dropFirst(index + 1).first { bands[$0].precision != 0 }
+                        }
+                        let nextBits = bits - current.bits + option.bits - header(start: start) + header(start: nextStart)
+                        guard nextBits <= budget else { continue }
+                        candidate = (index, option, nextBits, nextStart)
+                        greatestGain = current.error - option.error
+                    }
+                }
+                guard let candidate else { break }
+                bands[candidate.index] = candidate.band
+                bits = candidate.bits
+                start = candidate.start
+            }
+            return Selection(threshold: original.threshold, spectrum: original.spectrum, offset: original.offset,
+                model: original.model, bands: bands, bits: bits, error: bands.reduce(0) { $0 + $1.error })
+        }
+
         mutating func choose(rate: DolbyEFrameRate, kind: Int, budget: Int, preserving prior: Selection? = nil) throws -> Selection {
+            guard budget >= 16 else { throw DolbyEError.invalidArgument("audio headers exceed the word budget") }
             var best = prior.flatMap { $0.bits <= budget ? $0 : nil }
             var visitedBasic: Set<[Int]> = [], visitedRefined: Set<[Int]> = []
             let header = 22 + sizes.count * 2
@@ -156,7 +239,7 @@ enum DolbyEAdaptiveMantissa {
                         for band in sizes.indices { basicPlans.append(options(band: band, baseWidth: basicWidths[band])[0]) }
                         let basic = Selection(threshold: basicLow, spectrum: spectrum, offset: offset, model: model, bands: basicPlans,
                             bits: basicPlans.reduce(16) { $0 + $1.bits }, error: basicPlans.reduce(0) { $0 + $1.error })
-                        if best == nil || basic.error < best!.error { best = basic }
+                        if basic.bits <= budget, best == nil || basic.error < best!.error { best = basic }
                     }
                     var low = 0, high = 256
                     while high - low > 1 {
@@ -166,7 +249,7 @@ enum DolbyEAdaptiveMantissa {
                         for band in sizes.indices { cost += plans(band:band,baseWidth:base[band]).minimumBits }
                         if cost <= budget { low = mid } else { high = mid }
                     }
-                    for threshold in max(0, low - 3)...low {
+                    for threshold in max(0, low - 5)...low {
                         let base = try widths(threshold)
                         guard visitedRefined.insert(base).inserted else { continue }
                         var choices: [[Band]] = [],costs: [[Cost]] = []
@@ -175,6 +258,7 @@ enum DolbyEAdaptiveMantissa {
                             let values = plans(band:band,baseWidth:base[band])
                             choices.append(values.bands);costs.append(values.costs)
                         }
+                        guard costs.reduce(header, { $0 + $1.map(\.bits).min()! }) <= budget else { continue }
                         // Price search touches only scalar costs. Copying full
                         // Bands here repeatedly retains their token arrays and
                         // causes contention between otherwise independent lanes.
@@ -189,19 +273,20 @@ enum DolbyEAdaptiveMantissa {
                             return index
                         }
                         func metrics(_ price: Double) -> (bits: Int, error: Double) {
-                            var bits = 0, error = 0.0, refined = false
-                            for list in costs {
+                            var bits = 0, error = 0.0
+                            var firstRefined: Int?
+                            for (band, list) in costs.enumerated() {
                                 let index = choice(list, price)
                                 bits += list[index].bits; error += list[index].error
-                                refined = refined || list[index].refined
+                                if list[index].refined, firstRefined == nil { firstRefined = band }
                             }
-                            return (bits + (refined ? header : 16),error)
+                            return (bits + (firstRefined.map { header - 2 * $0 } ?? 16),error)
                         }
                         func selected(_ price: Double) -> Selection {
                             let plans = choices.indices.map { choices[$0][choice(costs[$0],price)] }
-                            let refined = plans.contains { $0.precision != 0 }
+                            let start = plans.firstIndex { $0.precision != 0 }
                             return Selection(threshold: threshold, spectrum: spectrum, offset: offset, model: model, bands: plans,
-                                bits: plans.reduce(refined ? header : 16) { $0 + $1.bits }, error: plans.reduce(0) { $0 + $1.error })
+                                bits: plans.reduce(start.map { header - 2 * $0 } ?? 16) { $0 + $1.bits }, error: plans.reduce(0) { $0 + $1.error })
                         }
                         // Bracket the *bit-price* scale first. A fixed number
                         // of bisections from full signal energy never reaches
@@ -222,7 +307,9 @@ enum DolbyEAdaptiveMantissa {
                 }
             }
             guard let best, best.error.isFinite else { throw DolbyEError.invalidArgument("mantissa allocation cannot fit finite spectrum") }
-            return best
+            let maskKey = (rate.referenceCode * 64 + kind) * 64 + best.spectrum * 16 + best.model * 8 + best.offset
+            guard let base = widthCache[maskKey * 256 + best.threshold] else { return best }
+            return refine(best, budget: budget, base: base)
         }
     }
 }

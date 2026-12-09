@@ -31,6 +31,7 @@ public enum DolbyEEncoding {
         if request.encodeVision == .ed2 {
             let opened = try DolbyEInputSource(url: input, program: .eightMono)
             let rate = request.frameRate ?? opened.embeddedFrameRate ?? .fps25
+            _ = try opened.timecodeClock(explicit: request.startTimecode, rate: rate)
             let router = DolbyED2SceneRouter(dialogueSource: request.dialogueSource, inputLayout: request.inputLayout)
             _ = try opened.peekED2(maxFrames: 256, router: router)
             let paired = request.format == .mxfOPAtom || request.format == .pcm
@@ -65,6 +66,7 @@ public enum DolbyEEncoding {
         }
         let opened = try DolbyEInputSource(url: input, program: request.program)
         let rate = request.frameRate ?? opened.embeddedFrameRate ?? .fps25
+        _ = try opened.timecodeClock(explicit: request.startTimecode, rate: rate)
         let router = try DolbyEEncodingRouter(source: opened, request: request)
         let metadata = try programMetadata(request, stereoMode: router.stereoMode)
         if FileManager.default.fileExists(atPath: output.path) { pending.append("output already exists") }

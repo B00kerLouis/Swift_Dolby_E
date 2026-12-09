@@ -29,6 +29,7 @@ struct CommandLineOptions {
     let secondaryInput: URL?
     let encoderWorkers: Int
     let loudness: DolbyEOfflineLoudnessConfiguration?
+    let startTimecode: String?
 
     init(arguments: [String]) throws {
         var values: [String: String] = [:]
@@ -41,7 +42,11 @@ struct CommandLineOptions {
         let switches: Set<String> = ["--probe", "--plan", "--play", "--mute"]
         #endif
         let loudnessOptions:Set<String>=["--loudness","--loudness-target","--loudness-ceiling","--loudness-layout","--loudness-version","--loudness-tolerance"]
+        #if ENCODER_CLI
+        let valuedOptions = valued.union(["--workers", "--start-timecode"]).union(loudnessOptions)
+        #else
         let valuedOptions = valued.union(["--workers"]).union(loudnessOptions)
+        #endif
         var index = 0
         while index < arguments.count {
             let raw = arguments[index]
@@ -97,6 +102,7 @@ struct CommandLineOptions {
         self.format = try DolbyEOutputFormat(argument: values["--format"] ?? "pcm")
         self.program = try DolbyEProgram(argument: values["--program"] ?? "5.1+2")
         self.rate = try values["--frame-rate"].flatMap { $0 == "auto" ? nil : try DolbyEFrameRate(argument: $0) }
+        self.startTimecode = values["--start-timecode"]
         self.inputLayout = try DolbyEInputLayout(argument: values["--input-layout"] ?? "auto")
         self.play = flags.contains("--play")
         self.muted = flags.contains("--mute")

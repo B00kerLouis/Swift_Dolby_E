@@ -50,4 +50,16 @@ public enum DolbyEPlaybackLayout: String, CaseIterable, Codable, Sendable {
         if self == .stereo || self == .sevenOneScreen || rawValue.hasPrefix("5.") { return speakers }
         return [.left, .right, .center, .lfe, .leftBack, .rightBack, .leftSide, .rightSide] + speakers.dropFirst(8)
     }
+
+    var waveChannelMask: UInt32 {
+        switch self {
+        case .stereo: 0x00003
+        case .fiveOne: 0x0060f
+        case .sevenOne: 0x0063f
+        case .sevenOneScreen: 0x000ff
+        case .fiveOneFour: 0x2d60f
+        case .sevenOneFour: 0x2d63f
+        case .fiveOneTwo, .sevenOneTwo, .sevenOneSix, .nineOneSix: 0
+        }
+    }
 }

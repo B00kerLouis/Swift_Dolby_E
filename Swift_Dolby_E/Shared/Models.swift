@@ -208,16 +208,20 @@ public enum DolbyEFrameRate: String, CaseIterable, Codable, Sendable {
 }
 
 /// 48 kHz carrier placement relative to the associated video-frame boundary.
-/// RDD 33 Tables 4/5 specify the acceptable reference position and total null
-/// interval. Physical output hosts must preserve the edit-unit video epoch;
+/// Physical output hosts must preserve the edit-unit video epoch;
 /// packed carrier words do not include AES3 channel-status or parity bits.
 public struct DolbyECarrierTiming: Sendable {
     public let frameRate: DolbyEFrameRate
     public var referenceOffsetFrames: Int {
         switch frameRate { case .fps23976, .fps24: 47; case .fps25: 35; case .fps2997, .fps30: 33 }
     }
+    /// Minimum null interval outside Pa through the payload.
     public var guardBandFrames: Int {
         switch frameRate { case .fps23976, .fps24: 100; case .fps25: 96; case .fps2997, .fps30: 80 }
+    }
+    /// Fixed payload for each cadence, sized for its shortest edit unit.
+    public var nominalPayloadWords: Int {
+        switch frameRate { case .fps23976, .fps25: 3644; case .fps24: 3640; case .fps2997: 3038; case .fps30: 3036 }
     }
     public init(frameRate: DolbyEFrameRate) { self.frameRate = frameRate }
 
@@ -258,6 +262,85 @@ public struct DolbyEFrameClock: Sendable {
     }
 }
 
+/// SMPTE time address carried independently of the 16-bit continuity counter.
+public enum DolbyETimecodeClock: Codable, Sendable {
+    case absent
+    case smpte(startFrames: Int64, dropFrame: Bool)
+
+    private static func framesPerDay(rate: DolbyEFrameRate, dropFrame: Bool) -> Int64 {
+        dropFrame ? 2_589_408 : nominalFPS(rate) * 86_400
+    }
+
+    private static func nominalFPS(_ rate: DolbyEFrameRate) -> Int64 {
+        (rate.numerator + rate.denominator - 1) / rate.denominator
+    }
+
+    private static func frameCount(_ h: Int64, _ m: Int64, _ s: Int64, _ f: Int64,
+                                   rate: DolbyEFrameRate, dropFrame: Bool) -> Int64? {
+        let fps = nominalFPS(rate)
+        guard (0..<24).contains(h), (0..<60).contains(m), (0..<60).contains(s), (0..<fps).contains(f) else { return nil }
+        let minutes = h * 60 + m
+        if dropFrame {
+            guard rate == .fps2997, m % 10 == 0 || s != 0 || f >= 2 else { return nil }
+            return (minutes * 60 + s) * fps + f - 2 * (minutes - minutes / 10)
+        }
+        return (minutes * 60 + s) * fps + f
+    }
+
+    public init(_ label: String, rate: DolbyEFrameRate) throws {
+        let bytes = Array(label.utf8)
+        let offsets = [0, 3, 6, 9]
+        guard bytes.count == 11, bytes[2] == 58, bytes[5] == 58, [58, 59].contains(bytes[8]),
+              offsets.allSatisfy({ (48...57).contains(bytes[$0]) && (48...57).contains(bytes[$0 + 1]) }) else {
+            throw DolbyEError.invalidArgument("start timecode must use HH:MM:SS:FF or HH:MM:SS;FF")
+        }
+        let values = offsets.map { Int64(bytes[$0] - 48) * 10 + Int64(bytes[$0 + 1] - 48) }
+        let drop = bytes[8] == 59
+        guard let frames = Self.frameCount(values[0], values[1], values[2], values[3], rate: rate, dropFrame: drop) else {
+            throw DolbyEError.invalidArgument("start timecode is invalid at \(rate.rawValue) fps")
+        }
+        self = .smpte(startFrames: frames, dropFrame: drop)
+    }
+
+    init(explicit: String?, waveTimeReference: UInt64?, rate: DolbyEFrameRate) throws {
+        if let explicit { try self.init(explicit, rate: rate); return }
+        guard let waveTimeReference else { self = .absent; return }
+        let drop = rate == .fps2997
+        // Find the edit unit containing the BWF sample. The carrier cadence
+        // floors edit-unit boundaries, including the 1601-sample NTSC units.
+        let position = Int64(waveTimeReference % (48_000 * 86_400))
+        let frames = ((position + 1) * rate.numerator - 1) / (48_000 * rate.denominator)
+        self = .smpte(startFrames: frames, dropFrame: drop)
+    }
+
+    mutating func nextWords(frameNumber: UInt16, rate: DolbyEFrameRate) throws -> [UInt16] {
+        guard case .smpte(let frames, let drop) = self else { return [frameNumber, 0x3f, 0, 0, 0] }
+        guard frames >= 0, !drop || rate == .fps2997 else { throw DolbyEError.invalidArgument("invalid SMPTE timecode clock") }
+        let day = Self.framesPerDay(rate: rate, dropFrame: drop)
+        let current = frames % day
+        self = .smpte(startFrames: (current + 1) % day, dropFrame: drop)
+        var labelled = current
+        if drop {
+            let remainder = current % 17_982
+            labelled += 18 * (current / 17_982) + 2 * (max(0, remainder - 2) / 1_798)
+        }
+        let fps = Self.nominalFPS(rate)
+        func bcd(_ value: Int64) -> UInt16 { UInt16((value / 10) * 16 + value % 10) }
+        return [frameNumber, bcd(labelled / (fps * 3600)), bcd((labelled / (fps * 60)) % 60),
+                bcd((labelled / fps) % 60), bcd(labelled % fps) | (drop ? 0x40 : 0)]
+    }
+
+    static func label(words: [UInt16], rate: DolbyEFrameRate) -> String? {
+        guard words.count == 5, words[1] & 0x3f != 0x3f else { return nil }
+        let bcd = [words[1] & 0x3f, words[2] & 0x7f, words[3] & 0x7f, words[4] & 0x3f]
+        guard bcd.allSatisfy({ $0 & 15 < 10 }) else { return nil }
+        let values = bcd.map { Int64(($0 >> 4) * 10 + ($0 & 15)) }
+        let drop = words[4] & 0x40 != 0
+        guard frameCount(values[0], values[1], values[2], values[3], rate: rate, dropFrame: drop) != nil else { return nil }
+        return String(format: "%02d:%02d:%02d%@%02d", Int(values[0]), Int(values[1]), Int(values[2]), drop ? ";" : ":", Int(values[3]))
+    }
+}
+
 public struct DolbyERequest: Sendable {
     public var inputURL: URL
     public var outputURL: URL
@@ -281,6 +364,8 @@ public struct DolbyERequest: Sendable {
     /// Explicit speaker rendering for ED2 file exports. Nil retains the
     /// established Main5.1.2, Stereo2 or raw sixteen-signal export contract.
     public var decodeLayout: DolbyEPlaybackLayout?
+    /// Explicit start label for the encoder. Nil derives it from BWF when present.
+    public var startTimecode: String?
 
     public init(inputURL: URL, outputURL: URL, format: DolbyEOutputFormat = .pcm,
                 program: DolbyEProgram = .fiveOnePlusTwo, frameRate: DolbyEFrameRate? = nil,
@@ -289,6 +374,19 @@ public struct DolbyERequest: Sendable {
                 encodeVision: DolbyEEncodeVision = .e, dialogueSource: DolbyEDialogueSource = .none,
                 secondaryInputURL: URL? = nil, decodeLayout: DolbyEPlaybackLayout? = nil,maximumParallelism: Int = 0,
                 loudness: DolbyEOfflineLoudnessConfiguration? = nil) {
+        self.init(inputURL: inputURL, outputURL: outputURL, format: format, program: program, frameRate: frameRate,
+            inputLayout: inputLayout, ac3Metadata: ac3Metadata, decodeSelection: decodeSelection, downmixMode: downmixMode,
+            encodeVision: encodeVision, dialogueSource: dialogueSource, secondaryInputURL: secondaryInputURL,
+            decodeLayout: decodeLayout, maximumParallelism: maximumParallelism, loudness: loudness, startTimecode: nil)
+    }
+
+    public init(inputURL: URL, outputURL: URL, format: DolbyEOutputFormat = .pcm,
+                program: DolbyEProgram = .fiveOnePlusTwo, frameRate: DolbyEFrameRate? = nil,
+                inputLayout: DolbyEInputLayout = .automatic, ac3Metadata: [DolbyEAC3Metadata]? = nil,
+                decodeSelection: DolbyEDecodeSelection = .all, downmixMode: DolbyEDownmixMode = .ltrt,
+                encodeVision: DolbyEEncodeVision = .e, dialogueSource: DolbyEDialogueSource = .none,
+                secondaryInputURL: URL? = nil, decodeLayout: DolbyEPlaybackLayout? = nil, maximumParallelism: Int = 0,
+                loudness: DolbyEOfflineLoudnessConfiguration? = nil, startTimecode: String?) {
         self.inputURL = inputURL
         self.outputURL = outputURL
         self.format = format
@@ -304,6 +402,7 @@ public struct DolbyERequest: Sendable {
         self.decodeLayout = decodeLayout
         self.maximumParallelism = maximumParallelism
         self.loudness = loudness
+        self.startTimecode = startTimecode
     }
 }
 

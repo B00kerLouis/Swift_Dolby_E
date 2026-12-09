@@ -21,6 +21,7 @@ public struct WavePCMInfo: Codable, Sendable {
 /// A reader owns its file handle and must not be shared between concurrent jobs.
 public final class WavePCMReader {
     public let info: WavePCMInfo
+    public let timeReference: UInt64?
     private let handle: FileHandle
     private let alignment: Int
     private let metadata: [String: (UInt64, UInt64)]
@@ -179,6 +180,9 @@ public final class WavePCMReader {
                                     hasChannelAssignment: chna, hasDolbyMetadata: dbmd,
                                     dataOffset: audio.offset, dataBytes: audio.bytes)
             self.alignment = block
+            if let (start, length) = metadata["bext"], length >= 346 {
+                self.timeReference = try readBytes(file, at: start + 338, count: 8).integer(at: 0, bytes: 8)
+            } else { self.timeReference = nil }
             self.metadata = metadata
             self.url = url
             self.handle = file

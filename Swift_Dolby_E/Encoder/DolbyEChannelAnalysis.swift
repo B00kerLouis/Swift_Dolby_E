@@ -12,13 +12,34 @@ public struct DolbyEChannelAnalysis: Codable, Sendable {
     private var filters = Array(repeating: [Double](repeating: 0, count: 4), count: 4)
     private var energy = 0.0
     private var peak = 0.0
+    // Optional storage lets prior encoded state restore with a long overlap.
+    private var shortOverlap: Bool?
+    private var attackWindowEnergy: Double?
 
     public init(lfe: Bool) { self.lfe = lfe }
 
     public mutating func prepare(_ input: [Double], secondHalf: Bool)
         throws -> (samples: [Double], meters: (peak: UInt16, rms: UInt16)?) {
+        let result = try prepareBlock(input, secondHalf: secondHalf)
+        return (result.samples, result.meters)
+    }
+
+    mutating func prepareBlock(_ input: [Double], secondHalf: Bool)
+        throws -> (samples: [Double], block: DolbyEAnalysisBlock, meters: (peak: UInt16, rms: UInt16)?) {
         guard isValidState, input.count == 896, input.allSatisfy(\.isFinite) else {
             throw DolbyEError.invalidArgument("channel analysis requires 896 finite samples")
+        }
+        let block: DolbyEAnalysisBlock
+        if lfe { block = secondHalf ? .lfeLongContinue : .lfeLongStart }
+        else {
+            let attack = detectAttack(input)
+            if secondHalf {
+                block = shortOverlap == true ? .shortContinue : (attack ? .longToShort : .longContinue)
+                shortOverlap = block != .longContinue
+            } else {
+                block = shortOverlap == true ? (attack ? .shortStart : .shortToLongStart) : .longStart
+                shortOverlap = block == .shortStart
+            }
         }
         var filtered = [Double](repeating: 0, count: 896)
         for (index, sample) in input.enumerated() {
@@ -63,13 +84,34 @@ public struct DolbyEChannelAnalysis: Codable, Sendable {
         let meters: (peak: UInt16, rms: UInt16)? = secondHalf
             ? (try DolbyEMeterCoding.code(amplitude: peak * 0.5), try DolbyEMeterCoding.code(amplitude: sqrt(energy) * 0.5))
             : nil
-        return (samples, meters)
+        return (samples, block, meters)
+    }
+
+    private mutating func detectAttack(_ input: [Double]) -> Bool {
+        let window = 128
+        let gate = Double(window) * 0.000000316227766 // -65 dBFS
+        var previous = previousInput
+        var previousEnergy = attackWindowEnergy ?? 0
+        var attack = false
+        for offset in stride(from: 0, to: input.count, by: window) {
+            var current = 0.0
+            for index in offset..<(offset + window) {
+                let difference = input[index] - previous
+                current += difference * difference
+                previous = input[index]
+            }
+            if current >= gate && current > 10 * previousEnergy { attack = true }
+            previousEnergy = current
+        }
+        attackWindowEnergy = previousEnergy
+        return attack
     }
 
     var isValidState: Bool {
         history.count == 448 && history.allSatisfy(\.isFinite) && filters.count == 4
             && filters.allSatisfy { $0.count == 4 && $0.allSatisfy(\.isFinite) }
             && previousInput.isFinite && previousOutput.isFinite && energy.isFinite && peak.isFinite
+            && (attackWindowEnergy.map { $0.isFinite && $0 >= 0 } ?? true)
     }
 
     private static let lowPass: [[Double]] = [

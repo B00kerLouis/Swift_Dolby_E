@@ -190,7 +190,7 @@ final class DolbyEFileJobStore {
             try update(job, status: "superseded")
             return nil
         }
-        throw DolbyEError.invalidArgument("an unfinished output uses different source/settings; resume with its original options")
+        throw DolbyEError.invalidArgument("an unfinished output uses different source, settings or codec version. Resume with the original options and version, or choose a new output")
     }
 
     func insert(_ job: DolbyEFileJobRecord) throws {
@@ -233,12 +233,16 @@ final class DolbyEFileJobStore {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let metadata = (try? encoder.encode(request.ac3Metadata)).map(hash) ?? "default"
-        var text = "codec-file-v18|\(operation)|\(request.inputURL.standardizedFileURL.path)|\(request.outputURL.standardizedFileURL.path)"
+        let version = operation == "decode" ? 18 : 20
+        var text = "codec-file-v\(version)|\(operation)|\(request.inputURL.standardizedFileURL.path)|\(request.outputURL.standardizedFileURL.path)"
             + "|\(request.program.rawValue)|\(request.frameRate?.rawValue ?? "auto")|\(request.format.rawValue)|\(request.inputLayout.rawValue)|\(metadata)|\(request.decodeSelection.rawValue)|\(request.downmixMode.rawValue)"
             + "|\(request.encodeVision.rawValue)|\(request.dialogueSource.rawValue)|\(request.secondaryInputURL?.standardizedFileURL.path ?? "")"
         if let layout = request.decodeLayout { text += "|render=\(layout.rawValue)" }
+        if let timecode = request.startTimecode { text += "|timecode=\(timecode)" }
         if let loudness=request.loudness {text += "|loudness-v22="+((try? encoder.encode(loudness)).map(hash) ?? "invalid")}
-        if operation == "decode", request.decodeSelection != .all { text += "|speaker-render-v2" }
+        if operation == "decode", request.decodeSelection != .all {
+            text += request.format == .pcm ? "|speaker-render-v3" : "|speaker-render-v2"
+        }
         return hash(Data(text.utf8))
     }
 

@@ -110,6 +110,7 @@ public struct DolbyED2CarrierProbe: Codable, Sendable {
     public let encodeVision: DolbyEEncodeVision
     public let frameRate: DolbyEFrameRate
     public let firstFrameNumber: UInt16
+    public let firstTimecode: String?
     public let carrierChannels: Int
     public let elementChannels: Int
     public let sectionCRCsVerified: Bool
@@ -122,6 +123,7 @@ public struct DolbyED2CarrierProbe: Codable, Sendable {
         let reader = try DolbyED2CarrierReader(url: url, secondaryURL: secondaryURL)
         guard let frame = try reader.readFrame() else { throw DolbyEError.malformed("no complete ED2 frame pair") }
         frameRate = frame.frameRate; firstFrameNumber = frame.frameNumber
+        firstTimecode = frame.first.timecode
         encodeVision = .ed2; elementChannels = 16
         carrierChannels = 4
         sectionCRCsVerified = true

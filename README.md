@@ -94,6 +94,11 @@ and rendering retains sample-accurate motion when seeking or resuming.
   be selected when that source channel is intended to be separate dialogue.
 - `--frame-rate 24000/1001|24|25|30000/1001|30` overrides the source cadence.
   Otherwise supported DAMF/IAB sources use their embedded rate; ordinary PCM uses25.
+- `--start-timecode HH:MM:SS:FF` sets the first SMPTE time address. Quote labels
+  using `;FF` for 29.97 drop-frame. Without an explicit label, a BWF time
+  reference supplies the start address, using drop-frame at 29.97. Sources
+  without a time reference retain the unset value. The decoder probe and QC
+  window show the starting address when present.
 - Audio input is48kHz. Other carrier widths, sample rates and programme
   configurations are outside the implemented product profile.
 - `--input-layout auto|5.1|5.1.2|7.1|7.1-scrn|5.1+2` identifies PCM semantics.
@@ -152,15 +157,30 @@ rendering defaults to5.1.2; explicit `--layout` selects another implemented spea
 layout. QCMain defaults to9.1.6 independently of the encoded bed. Stereo rendering
 and independent Stereo carriage are distinct concepts.
 
+WAVE exports with a defined speaker mask follow WAVEFORMATEXTENSIBLE bit order.
+In 7.1 and 7.1.4 WAVE, rear surrounds precede side surrounds. Layouts containing
+top-middle or wide speakers use an unmasked WAVE with the speaker sequence in
+the BWF description. When supplied to the WAVE writer, measured loudness is
+stored in linear PCM BWF headers. Dolby E and ED2 carriers retain unset values.
+
 Implemented layout choices reach9.1.6. Full independent ED2MGI/presentation
 qualification, generic payload21semantics and proprietary-renderer equivalence
 remain open; native round trips and successful builds are not certification.
 
 ## Implementation basis
 
-This is an open-source implementation developed against the applicable Dolby E / ED2
-white papers and SMPTE specifications. It is independently developed and is not an
-official implementation or certification statement.
+The packed 20-bit carrier uses 3644, 3640, 3644, 3038 and 3036 payload words
+at 23.976, 24, 25, 29.97 and 30 fps respectively. Both ED2 pairs use the
+same payload length at each cadence. Pa and the complete burst fit within the
+shortest 1601-sample edit unit at 29.97 fps.
+
+Compressed MXF sound descriptors report eight decoded channels per AES pair.
+BlockAlign remains six bytes for the two packed 24-bit carrier words. The
+reader also accepts earlier files with ChannelCount=2 and recognizes Dolby E
+bursts in transparent stereo 24-bit MXF tracks.
+
+This open-source implementation is independently developed. It does not claim
+official status or certification.
 
 ## License
 

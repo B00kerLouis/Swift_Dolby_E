@@ -15,6 +15,10 @@ final class DolbyEInputSource {
     var isIAB: Bool { iab != nil }
     var position: UInt64 { wave?.position ?? caf?.position ?? iab!.position }
 
+    func timecodeClock(explicit: String?, rate: DolbyEFrameRate) throws -> DolbyETimecodeClock {
+        try DolbyETimecodeClock(explicit: explicit, waveTimeReference: wave?.timeReference, rate: rate)
+    }
+
     init(url: URL, program: DolbyEProgram = .fiveOnePlusTwo) throws {
         if ["mxf", "imf", "iab"].contains(url.pathExtension.lowercased()) {
             let source = try DolbyEIABReader(url: url, program: program)

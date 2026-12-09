@@ -1070,6 +1070,7 @@
 				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;
 				SWIFT_VERSION = 6.0;
+				SYMROOT = "$(PROJECT_DIR)/Build/Products";
 			};
 			name = Debug;
 		};
@@ -1174,6 +1175,10 @@
 				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
 				MACH_O_TYPE = mh_dylib;
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-Wl,-exported_symbol,_$s20DolbyEDecoderDynamic*",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.B00kerLouis.DolbyEDecoderDynamic;
 				PRODUCT_MODULE_NAME = DolbyEDecoderDynamic;
 				PRODUCT_NAME = DolbyEDecoderDynamic;
@@ -1231,6 +1236,10 @@
 				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
 				MACH_O_TYPE = mh_dylib;
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-Wl,-exported_symbol,_$s20DolbyEEncoderDynamic*",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.B00kerLouis.DolbyEEncoderDynamic;
 				PRODUCT_MODULE_NAME = DolbyEEncoderDynamic;
 				PRODUCT_NAME = DolbyEEncoderDynamic;
@@ -1305,18 +1314,24 @@
 				);
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGNING_ALLOWED = NO;
+				COPY_PHASE_STRIP = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEPLOYMENT_POSTPROCESSING = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_SYMBOLS_PRIVATE_EXTERN = YES;
 				GCC_TREAT_WARNINGS_AS_ERRORS = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
 				ONLY_ACTIVE_ARCH = NO;
 				SDKROOT = macosx;
+				STRIP_INSTALLED_PRODUCT = YES;
+				STRIP_STYLE = "non-global";
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;
 				SWIFT_VERSION = 6.0;
+				SYMROOT = "$(PROJECT_DIR)/Build/Products";
 			};
 			name = Release;
 		};
@@ -1327,6 +1342,10 @@
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-Wl,-exported_symbol,_main",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.B00kerLouis.DolbyEDecoderCLI;
 				PRODUCT_NAME = "dolbye-decode";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DECODER_CLI";
@@ -1343,6 +1362,10 @@
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-Wl,-exported_symbol,_main",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.B00kerLouis.DolbyEEncoderCLI;
 				PRODUCT_NAME = "dolbye-encode";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) ENCODER_CLI";

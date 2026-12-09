@@ -19,6 +19,20 @@ public enum DolbyEFrameEncoder {
                                meters: [UInt16], evolution: Bool = false, payloadWordCount: Int? = nil,
                                spectralShifts: [Int] = Array(repeating: 0, count: 8),
                                maximumParallelism: Int = 0) throws -> [UInt32] {
+        let blocks: [DolbyEAnalysisBlock] = (0..<16).map { index in
+            let lfe = program.lfeChannel != nil && index % 8 == 5
+            return lfe ? (index < 8 ? .lfeLongStart : .lfeLongContinue) : (index < 8 ? .longStart : .longContinue)
+        }
+        return try encode(analysisInputs: analysisInputs, program: program, frameRate: frameRate,
+            carrierFrames: carrierFrames, timecodeWords: [frameNumber, 0x3f, 0, 0, 0], blocks: blocks,
+            programs: programs, meters: meters, evolution: evolution, payloadWordCount: payloadWordCount,
+            spectralShifts: spectralShifts, maximumParallelism: maximumParallelism)
+    }
+
+    static func encode(analysisInputs: [[Double]], program: DolbyEProgram, frameRate: DolbyEFrameRate,
+                       carrierFrames: Int, timecodeWords: [UInt16], blocks: [DolbyEAnalysisBlock],
+                       programs: [DolbyEProgramMetadata], meters: [UInt16], evolution: Bool, payloadWordCount: Int?,
+                       spectralShifts: [Int], maximumParallelism: Int) throws -> [UInt32] {
         guard analysisInputs.count == 16, meters.count == 16, meters.allSatisfy({ $0 < 1024 }),
               spectralShifts.count == 8, spectralShifts.allSatisfy({ (0...14).contains($0) }) else {
             throw DolbyEError.invalidArgument("frame requires two eight-channel analysis halves and 16 meter fields")
@@ -28,33 +42,28 @@ public enum DolbyEFrameEncoder {
         // Do not expand an admitted audio profile merely to fill transport
         // space. At 23.976/24 fps the nominal core leaves additional null
         // padding beyond the reserved Table 5 interval.
-        let nominal = try DolbyEFrameAllocation(program: program, rate: frameRate, evolution: evolution).payloadWords
-        let payloadWords = payloadWordCount ?? min(nominal, capacity)
+        let payloadWords = payloadWordCount ?? min(timing.nominalPayloadWords, capacity)
         guard payloadWords <= capacity else {
             throw DolbyEError.invalidArgument("payload exceeds the RDD 33 carrier guard-band capacity")
         }
         let allocation = try DolbyEFrameAllocation(program: program, rate: frameRate, payloadWords: payloadWords, evolution: evolution)
         let parallelism = try DolbyEEncoderWork.limit(maximumParallelism)
         var segments = try DolbyEEncoderWork.map(analysisInputs,parallelism:parallelism) { input,index in
-                let half = index / 8,wire = index % 8
-                let lfe = program.lfeChannel != nil && wire == 5
-                let block: DolbyEAnalysisBlock = lfe ? (half == 0 ? .lfeLongStart : .lfeLongContinue)
-                    : (half == 0 ? .longStart : .longContinue)
+                let wire = index % 8, block = blocks[index]
                 let spectrum = try DolbyEAnalysisBank.analyze(input, block: block)
                 let scale = Double(1 << spectralShifts[wire])
                 let scaled = spectrum.map { $0 * scale }
                 guard scaled.allSatisfy({ abs($0) < 1 }) else {
                     throw DolbyEError.invalidArgument("spectral normalization exceeds quantizer headroom")
                 }
-                return try DolbyEAudioSegment.Prepared(coefficients: scaled,
-                lfe: program.lfeChannel != nil && index % 8 == 5, rate: frameRate)
+                return try DolbyEAudioSegment.Prepared(coefficients: scaled, block: block, rate: frameRate)
         }
         let sizes = try allocate(&segments, nominal: allocation.audioWords,maximumParallelism:parallelism)
         let encoded = try DolbyEEncoderWork.map(segments,parallelism:parallelism) { segment,index in
             try segment.words(capacityWords:sizes[index % 8])
         }
         let metadata = try DolbyEPrimaryMetadata.encode(program: program, frameRate: frameRate,
-                                                         timecodeWords: [frameNumber, 0x3f, 0, 0, 0], programs: programs,
+                                                         timecodeWords: timecodeWords, programs: programs,
                                                          evolution: evolution, payloadWordCount: payloadWords,
                                                          audioWordCounts: sizes,
                                                          channelGains: spectralShifts.map { UInt16(960 - $0 * 64) })
@@ -114,10 +123,10 @@ public enum DolbyEFrameEncoder {
             }
             let capacities = sizes
             if parallelism == 1 {
-                for index in segments.indices where capacities[index % 8] >= segments[index].usedWords + 4 { try segments[index].fit(capacityWords:capacities[index % 8]) }
+                for index in segments.indices where capacities[index % 8] > segments[index].usedWords { try segments[index].fit(capacityWords:capacities[index % 8]) }
             } else { segments = try DolbyEEncoderWork.map(segments,parallelism:parallelism) { value,index in
                 var result = value
-                if capacities[index % 8] >= result.usedWords + 4 { try result.fit(capacityWords:capacities[index % 8]) }
+                if capacities[index % 8] > result.usedWords { try result.fit(capacityWords:capacities[index % 8]) }
                 return result
             } }
         }

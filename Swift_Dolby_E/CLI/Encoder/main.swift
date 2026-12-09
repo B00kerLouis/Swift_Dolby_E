@@ -8,12 +8,13 @@ let encodingProgress = DolbyECLIEncodingProgress()
 
 if CommandLine.arguments.count == 1 || CommandLine.arguments.dropFirst().contains("--help") {
     print("""
-    dolbye-encode -i INPUT -o OUTPUT -f pcm|mxf-op1a|mxf-opatom -p 5.1+2|7.1-scrn
+    dolbye-encode -i INPUT -o OUTPUT -f pcm|mxf-op1a|mxf-opatom -p 5.1+2|7.1-scrn|8x1
       --encode-vision e|ed2             codec generation (default e)
         ED2 WAV: -o OUTPUT.wav writes OUTPUT_AES1.wav (pri) and OUTPUT_AES2.wav (exp).
         ED2 OP-Atom uses the same _AES1/_AES2 naming; OP-1A keeps one output file.
       --dialogue-source none|bed-c      extract bed C into one ED2 Dialogue Object
       --frame-rate 24000/1001|24|25|30000/1001|30   (default: master rate; PCM WAVE 25)
+      --start-timecode HH:MM:SS:FF       SMPTE start label; use ;FF for 29.97 drop-frame
       --input-layout auto|5.1|5.1.2|7.1|7.1-scrn|5.1+2
       --probe     identify input container; no output file is created
       --plan      report processing requirements as JSON
@@ -50,7 +51,8 @@ do {
         let request = DolbyERequest(inputURL: input, outputURL: output, format: options.format,
                                    program: options.program, frameRate: options.rate, inputLayout: options.inputLayout,
                                    ac3Metadata: options.metadata, downmixMode: options.downmixMode,
-                                   encodeVision: options.encodeVision, dialogueSource: options.dialogueSource,maximumParallelism:options.encoderWorkers,loudness:options.loudness)
+                                   encodeVision: options.encodeVision, dialogueSource: options.dialogueSource,
+                                   maximumParallelism: options.encoderWorkers, loudness: options.loudness, startTimecode: options.startTimecode)
         if options.plan {
             try printJSON(DolbyEEncoding.prepare(request))
         } else {

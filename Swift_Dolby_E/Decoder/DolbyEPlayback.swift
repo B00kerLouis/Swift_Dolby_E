@@ -27,6 +27,7 @@ public struct DolbyEPlaybackSnapshot: Sendable {
     public let duration: Double
     public let program: DolbyEProgram?
     public let frameRate: DolbyEFrameRate?
+    public let firstTimecode: String?
     public let layout: DolbyEPlaybackLayout
     public let programIndex: Int
     public let meters: [Float]
@@ -114,6 +115,7 @@ public actor DolbyEPlaybackSession {
     private var sourceIdentity = ""
     private var firstBurstWords: [UInt64] = []
     private var firstFrameNumber: UInt16 = 0
+    private var firstTimecode: String?
     private var navigationID = UUID()
     private var seekTarget: Double?
     private var playbackRequested = false
@@ -267,6 +269,7 @@ public actor DolbyEPlaybackSession {
                 self.duration = Double(min(paired.first.info.frameCount, paired.second.info.frameCount)) / 48000
                 self.firstBurstWords = [paired.first.lastFrameStartWord, paired.second.lastFrameStartWord]
                 self.firstFrameNumber = frame.frameNumber
+                self.firstTimecode = frame.first.timecode
             } else {
                 let decoder = try DolbyEPCMFrameDecoder(program: first.program, frameRate: first.frameRate)
                 try reader.seek(toWord: 0)
@@ -275,6 +278,7 @@ public actor DolbyEPlaybackSession {
                 self.program = first.program; self.rate = first.frameRate; self.metadata = first.ac3Metadata
                 self.duration = Double(reader.info.frameCount) / 48000
                 self.firstBurstWords = [reader.lastFrameStartWord]; self.firstFrameNumber = first.frameNumber
+                self.firstTimecode = first.timecode
             }
             self.sourceIdentity = try identity()
             self.accesses = openedAccesses; self.initialMetadata = metadata
@@ -288,6 +292,7 @@ public actor DolbyEPlaybackSession {
             for access in openedAccesses { access.stop() }
             accesses = []; source = nil; codec = nil; ed2Source = nil; ed2Codec = nil; ed2Renderer = nil
             sourceURLs = []; url = nil; scene = nil; initialScene = nil
+            firstTimecode = nil
             status = error.localizedDescription; throw error
         }
     }
@@ -384,6 +389,7 @@ public actor DolbyEPlaybackSession {
         ed2Source = nil; ed2Codec = nil; ed2Renderer = nil; presentationLimiter = nil; scene = nil; initialScene = nil
         for access in accesses { access.stop() }; accesses = []
         sourceURLs = []; sourceIdentity = ""; url = nil; status = "Closed"
+        firstTimecode = nil
         metadata = []; initialMetadata = []; duration = 0; decodedSamples = 0; playedSamples = 0
         playbackFailure = nil; replayTarget = nil
         publishMeters(); meterContinuation?.finish(); meterContinuation = nil; meterSubscription = nil
@@ -428,7 +434,7 @@ public actor DolbyEPlaybackSession {
     }
     public func snapshot() -> DolbyEPlaybackSnapshot {
         DolbyEPlaybackSnapshot(file: url, status: status, playing: running, seconds: seekTarget ?? Double(playedSamples) / 48000,
-            duration: duration, program: program, frameRate: rate, layout: layout, programIndex: programIndex,
+            duration: duration, program: program, frameRate: rate, firstTimecode: firstTimecode, layout: layout, programIndex: programIndex,
             meters: running ? meters : Array(repeating: -96, count: layout.speakers.count), clipping: clipping, metadata: metadata, device: device, mute: mute, monitorDB: monitorDB, normalized: normalized,
             encodeVision: encodeVision, secondaryFile: sourceURLs.count == 2 ? sourceURLs[1] : nil, scene: scene, monitorMode: monitorMode,
             seeking: seekTarget != nil, playbackRequested: playbackRequested)

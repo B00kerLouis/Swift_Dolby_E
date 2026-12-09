@@ -48,7 +48,11 @@ enum DolbyEMXFKLV {
         key[13] = UInt8(count); key[15] = UInt8(number)
         return key
     }
-    static func container(clip: Bool) -> Data { ul(clip ? "060e2b34040101010d01030102060200" : "060e2b34040101010d01030102060100") }
+    static func container(clip: Bool, aes3: Bool = false) -> Data {
+        var label = ul("060e2b34040101010d01030102060100")
+        label[14] = (aes3 ? 3 : 1) + (clip ? 1 : 0)
+        return label
+    }
     static func operation(clip: Bool) -> Data { ul(clip ? "060e2b34040101020d01020110000000" : "060e2b34040101010d01020101010100") }
     static func local(_ value: Data) throws -> [UInt16: Data] {
         var result: [UInt16: Data] = [:]
@@ -68,8 +72,7 @@ enum DolbyEMXFKLV {
 
 /// ST 382 BWF sound tracks, frame wrapped for OP-1A and clip wrapped for
 /// OP-Atom. ED2 OP-1A has two separate AES-pair sound elements and linked
-/// eight-channel descriptors. Paired OP-Atom files use DolbyED2MediaWriter.
-/// Encoded channel count and carrier alignment are independent properties.
+/// carrier descriptors. Paired OP-Atom files use DolbyED2MediaWriter.
 public final class DolbyEMXFWriter {
     public struct Checkpoint: Codable, Sendable {
         let format: DolbyEOutputFormat
@@ -79,8 +82,7 @@ public final class DolbyEMXFWriter {
         let ids: [Data]
         let timestamp: Data
         let header: Data
-        // Version 2 uses the normative ST 382 essence BER lengths. Missing
-        // versions identify older checkpoints and are rejected explicitly.
+        // Version 4 stores decoded ChannelCount in compressed descriptors.
         let layoutVersion: Int?
         public let dataBytes: UInt64
         public let videoFrames: UInt64
@@ -125,8 +127,8 @@ public final class DolbyEMXFWriter {
     }
 
     public init(resuming url: URL, checkpoint: Checkpoint, recoveringFinalization: Bool = false) throws {
-        guard checkpoint.layoutVersion == 2 else {
-            throw DolbyEError.unsupported("legacy MXF checkpoint uses a different essence BER layout; resume with the original writer or start a new output")
+        guard checkpoint.layoutVersion == 4 || (!checkpoint.compressed && [2, 3].contains(checkpoint.layoutVersion ?? 0)) else {
+            throw DolbyEError.unsupported("legacy MXF checkpoint uses a different carrier or essence layout; resume with the original writer or start a new output")
         }
         guard checkpoint.format != .pcm,
               (checkpoint.compressed ? [2, 4].contains(checkpoint.channelCount) : (1...16).contains(checkpoint.channelCount)),
@@ -207,7 +209,7 @@ public final class DolbyEMXFWriter {
         guard !finished else { throw DolbyEError.invalidArgument("MXF already finalized") }
         try handle.synchronize()
         return Checkpoint(format: format, rate: rate, channelCount: channelCount, compressed: compressed,
-            ids: ids, timestamp: timestamp, header: header, layoutVersion: 2, dataBytes: dataBytes, videoFrames: videoFrames)
+            ids: ids, timestamp: timestamp, header: header, layoutVersion: 4, dataBytes: dataBytes, videoFrames: videoFrames)
     }
     public func finish() throws {
         guard !finished else { throw DolbyEError.invalidArgument("MXF already finalized") }
@@ -346,7 +348,9 @@ public final class DolbyEMXFWriter {
             var descriptor: [(UInt16, Data)] = [(0x3c0a, ids[element == 0 ? 13 : 22]),
                 (0x3001, editRate), (0x3002, b(duration, 8)), (0x3004, container),
                 (0x3d03, b(48000, 4) + b(1, 4)),
-                (0x3d07, b(compressed ? 8 : UInt64(channelCount), 4)),
+                // Compressed descriptors report decoded channels. BlockAlign
+                // still describes the packed AES pair.
+                (0x3d07, b(UInt64(compressed ? 8 : channelCount), 4)),
                 (0x3d01, b(24, 4)), (0x3d0a, b(UInt64(elementAlignment), 2)),
                 (0x3d09, b(UInt64(48000 * elementAlignment), 4)), (0x3d02, b(1, 1))]
             if elementCount == 2 { descriptor.append((0x3006, b(UInt64(element + 1), 4))) }
@@ -420,7 +424,7 @@ public final class DolbyEMXFReader {
                         let tag = UInt16(try value.integer(at: start, bytes: 2, bigEndian: true))
                         if let canonical = reverse[Data(value[(start + 2)..<(start + 18)])] { primer[tag] = canonical }
                     }
-                } else if item.key.prefix(14) == setPrefix, [0x48, 0x3b].contains(item.key[14]) {
+                } else if item.key.prefix(14) == setPrefix, [0x47, 0x48, 0x3b].contains(item.key[14]) {
                     metadataBytes += item.length
                     guard metadataBytes <= 16 * 1024 * 1024 else { throw DolbyEError.malformed("MXF sound metadata exceeds bound") }
                     let fields = try DolbyEMXFKLV.local(DolbyEReadMXFBytes(file, at: item.start, count: Int(item.length)))
@@ -448,7 +452,7 @@ public final class DolbyEMXFReader {
                     }
                     descriptors[identifier] = canonical
                 } else if item.key.prefix(12) == essencePrefix, item.key[12] == 0x16,
-                          [1, 2].contains(item.key[14]), (1...127).contains(item.key[13]), item.key[15] < 128 {
+                          (1...4).contains(item.key[14]), (1...127).contains(item.key[13]), item.key[15] < 128 {
                     let next = (totals[item.key] ?? 0).addingReportingOverflow(item.length)
                     guard !next.overflow else { throw DolbyEError.malformed("MXF audio length overflow") }
                     totals[item.key] = next.partialValue
@@ -482,18 +486,19 @@ public final class DolbyEMXFReader {
                 }
                 let compressed = descriptor[0x3d06] == DolbyEMXFKLV.dolbyE
                 guard compressed || descriptor[0x3d06] == nil || descriptor[0x3d06] == DolbyEMXFKLV.ul("060e2b34040101010402020101000000") else { throw DolbyEError.unsupported("MXF sound compression") }
+                let essenceType = key[14]
                 guard descriptor[0x3d03] == DolbyEMXFKLV.bytes(48000, 4) + DolbyEMXFKLV.bytes(1, 4),
-                      descriptor[0x3004] == DolbyEMXFKLV.container(clip: key[14] == 2),
+                      descriptor[0x3004] == DolbyEMXFKLV.container(clip: essenceType.isMultiple(of: 2), aes3: essenceType >= 3),
                       try field(0x3d01, 4) == 24 else { throw DolbyEError.unsupported("MXF must carry 48 kHz packed 24-bit ST 382 audio") }
                 let alignment = Int(try field(0x3d0a, 2)), channels = Int(try field(0x3d07, 4))
                 guard alignment > 0, alignment % 3 == 0, total % UInt64(alignment) == 0,
-                      (compressed ? alignment == 6 && channels == 8 : alignment == channels * 3 && (1...256).contains(channels)) else {
+                      (compressed ? alignment == 6 && [2, 8].contains(channels) : alignment == channels * 3 && (1...256).contains(channels)) else {
                     throw DolbyEError.malformed("MXF channel count and AES carrier block alignment disagree")
                 }
                 tracks.append(Track(key: key, dataBytes: total, alignment: alignment, compressed: compressed))
             }
             if tracks.count == 2 {
-                guard tracks.allSatisfy({ $0.compressed && $0.key[13] == 2 && $0.key[14] == 1 }),
+                guard tracks.allSatisfy({ $0.compressed && $0.key[13] == 2 && !$0.key[14].isMultiple(of: 2) }),
                       tracks[0].dataBytes == tracks[1].dataBytes else {
                     throw DolbyEError.unsupported("automatic paired MXF input requires two equally long frame-wrapped Dolby E tracks")
                 }

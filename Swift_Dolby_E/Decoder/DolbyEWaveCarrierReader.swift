@@ -7,6 +7,7 @@ public struct DolbyECarrierProbe: Codable, Sendable {
     public let program: DolbyEProgram
     public let frameRate: DolbyEFrameRate
     public let firstFrameNumber: UInt16
+    public let firstTimecode: String?
     public let firstFrameCRCVerified: Bool
     public let boundaries: DolbyEStreamBoundaryInfo
     public let ac3Metadata: [DolbyEAC3ProgramInfo]
@@ -19,6 +20,7 @@ public struct DolbyECarrierProbe: Codable, Sendable {
         guard let frame = try reader.readFrame() else { throw DolbyEError.malformed("no complete Dolby E frame") }
         self.carrier = reader.info; self.program = frame.program; self.frameRate = frame.frameRate
         self.firstFrameNumber = frame.frameNumber; self.firstFrameCRCVerified = true
+        self.firstTimecode = frame.timecode
         self.boundaries = reader.boundaryInfo; self.ac3Metadata = frame.ac3Metadata
         if !frame.evolutionWords.isEmpty {
             let metadata = try DolbyED2MetadataContainer.parse(words: frame.evolutionWords).verifying(coreWords: frame.coreWords)
@@ -61,7 +63,9 @@ public final class DolbyEWaveCarrierReader {
         do {
             if isMXF {
                 let reader = try DolbyEMXFReader(url: url)
-                guard reader.compressed else { throw DolbyEError.unsupported("MXF sound track is not marked Dolby E") }
+                guard reader.compressed || reader.info.channelCount == 2 else {
+                    throw DolbyEError.unsupported("MXF sound track is not an AES3 carrier pair")
+                }
                 self.mxf = reader; info = reader.info
             } else {
                 self.mxf = nil; info = try WavePCMReader(url: url).info
@@ -76,6 +80,13 @@ public final class DolbyEWaveCarrierReader {
         self.handle = file
         self.boundaryHandling = boundaryHandling
         self.pairIndex = pairIndex
+        if let mxf, !mxf.compressed {
+            guard try locateFrame(nearWord: 0) != nil else {
+                throw DolbyEError.unsupported("MXF PCM track has no Dolby E burst in its initial acquisition window")
+            }
+            try seek(toWord: 0)
+            lastFrameStartWord = 0
+        }
     }
 
     deinit { try? handle.close() }

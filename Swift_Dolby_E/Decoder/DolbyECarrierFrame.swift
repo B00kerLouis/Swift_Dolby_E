@@ -6,6 +6,7 @@ public struct DolbyECarrierFrame: Sendable {
     public let program: DolbyEProgram
     public let frameRate: DolbyEFrameRate
     public let frameNumber: UInt16
+    public let timecode: String?
     public let versions: [Int]
     public let firstGains: [UInt16]
     public let secondGains: [UInt16]
@@ -102,6 +103,7 @@ public struct DolbyECarrierFrame: Sendable {
         self.program = program
         self.frameRate = rate
         self.frameNumber = header.timecodeWords[0]
+        self.timecode = DolbyETimecodeClock.label(words: header.timecodeWords, rate: rate)
         self.versions = versions
         self.firstGains = firstGains
         self.secondGains = secondGains

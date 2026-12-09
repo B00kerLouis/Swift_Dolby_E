@@ -18,8 +18,14 @@ public final class DolbyEWaveWriter {
     private let dataSizeOffset: UInt64
     private var finished = false
 
+    public convenience init(url: URL, channelCount: Int, dolbyE: Bool, description: String,
+                            timeReference: UInt64 = 0, channelMask: UInt32 = 0) throws {
+        try self.init(url: url, channelCount: channelCount, dolbyE: dolbyE, description: description,
+            timeReference: timeReference, channelMask: channelMask, loudness: nil)
+    }
+
     public init(url: URL, channelCount: Int, dolbyE: Bool, description: String,
-                timeReference: UInt64 = 0, channelMask: UInt32 = 0) throws {
+                timeReference: UInt64 = 0, channelMask: UInt32 = 0, loudness: DolbyELoudnessMeasurement?) throws {
         guard (dolbyE ? [2, 4].contains(channelCount) : (1...16).contains(channelCount)),
               !FileManager.default.fileExists(atPath: url.path) else {
             throw DolbyEError.invalidArgument("invalid output channels or output file already exists")
@@ -57,7 +63,7 @@ public final class DolbyEWaveWriter {
         text(UUID().uuidString.replacingOccurrences(of: "-", with: ""), at: 288, count: 32)
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        formatter.timeZone = .current
         formatter.dateFormat = "yyyy-MM-dd"
         let now = Date()
         text(formatter.string(from: now), at: 320, count: 10)
@@ -65,9 +71,16 @@ public final class DolbyEWaveWriter {
         text(formatter.string(from: now), at: 330, count: 8)
         broadcast.replaceSubrange(338..<346, with: number(timeReference, 8))
         broadcast.replaceSubrange(346..<348, with: number(2, 2))
-        for offset in stride(from: 412, through: 420, by: 2) {
-            // EBU Tech 3285 v2 §2.4: unused loudness values are 7FFFh.
-            broadcast.replaceSubrange(offset..<(offset + 2), with: number(0x7fff, 2))
+        let measurement = dolbyE ? nil : loudness
+        let fields = [measurement?.integratedLUFS, measurement?.loudnessRangeLU, measurement?.truePeakDBTP,
+                      measurement?.maximumMomentaryLUFS, measurement?.maximumShortTermLUFS]
+        for (index, value) in fields.enumerated() {
+            // Loudness fields store signed hundredths and reserve 7FFFh.
+            let minimum = index == 1 ? 0.0 : -9999.0
+            let units = value.map { ($0 * 100).rounded() }
+            let bits = units.flatMap { (minimum...9999).contains($0) ? UInt16(bitPattern: Int16($0)) : nil } ?? 0x7fff
+            let offset = 412 + index * 2
+            broadcast.replaceSubrange(offset..<(offset + 2), with: number(UInt64(bits), 2))
         }
         let coding = dolbyE
             ? "A=DOLBYE,F=48000,W=24,M=\(channelCount == 2 ? "stereo" : "4ch"),T=FrameOffset 0;\r\n"

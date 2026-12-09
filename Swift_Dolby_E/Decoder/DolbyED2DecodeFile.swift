@@ -60,6 +60,9 @@ actor DolbyED2DecodeFileWorker {
             let rate = first.frameRate
             let layout: DolbyEPlaybackLayout = request.decodeSelection == .stereo ? .stereo : request.decodeLayout ?? .fiveOneTwo
             let channels = request.decodeSelection == .all ? 16 : layout.speakers.count
+            let mask = request.format == .pcm && request.decodeSelection != .all ? layout.waveChannelMask : 0
+            let outputSpeakers = mask == 0 ? layout.speakers : layout.physicalOrder
+            let permutation = outputSpeakers == layout.speakers ? [] : outputSpeakers.map { layout.speakers.firstIndex(of: $0)! }
             if let saved {
                 guard saved.renderer?.layout == (request.decodeSelection == .all ? nil : layout),
                       saved.renderer == nil || saved.renderer?.downmixMode == request.downmixMode else {
@@ -97,7 +100,7 @@ actor DolbyED2DecodeFileWorker {
             if let saved, saved.complete, finals.contains(where: { FileManager.default.fileExists(atPath: $0.path) }) {
                 let locations = zip(finals, partials).map { FileManager.default.fileExists(atPath: $0.0.path) ? $0.0 : $0.1 }
                 let info = try DolbyEMediaWriter.inspect(locations[0], format: request.format)
-                guard info.channelCount == channels, info.dataBytes == saved.writer.dataBytes else { throw DolbyEError.malformed("published ED2 PCM disagrees with its checkpoint") }
+                guard info.channelCount == channels, info.channelMask == mask, info.dataBytes == saved.writer.dataBytes else { throw DolbyEError.malformed("published ED2 PCM disagrees with its checkpoint") }
                 if let checkpoint = saved.sceneWriter { try DolbyED2SceneWriter.validate(locations[1], checkpoint: checkpoint) }
                 guard try identity() == sourceIdentity else { throw DolbyEError.invalidArgument("ED2 input changed during export finalization") }
                 for (from, to) in zip(partials, finals) where !FileManager.default.fileExists(atPath: to.path) { try FileManager.default.moveItem(at: from, to: to) }
@@ -118,7 +121,7 @@ actor DolbyED2DecodeFileWorker {
                 }
                 writer = try DolbyEMediaWriter(url: partial, format: request.format, rate: rate, channels: channels,
                     dolbyE: false, description: request.decodeSelection == .all ? "Dolby ED2 sixteen bed/object signals; metadata in companion JSONL"
-                        : "Dolby ED2 rendered \(layout.rawValue); \(layout.speakers.map(\.rawValue).joined(separator: " "))", channelMask: channels == 2 ? 3 : 0)
+                        : "Dolby ED2 rendered \(layout.rawValue); \(outputSpeakers.map(\.rawValue).joined(separator: " "))", channelMask: mask)
                 sceneWriter = try scenePartial.map { try DolbyED2SceneWriter(url: $0, frameRate: rate) }
             }
             func checkpoint(_ complete: Bool) throws {
@@ -158,6 +161,13 @@ actor DolbyED2DecodeFileWorker {
                         try current.process(&pcm, preview: &preview)
                         limiter = current
                     }
+                    if !permutation.isEmpty {
+                        // WAVE interleaves the set mask bits from least to most significant.
+                        let rendered = pcm
+                        for frame in stride(from: 0, to: pcm.count, by: channels) {
+                            for (lane, source) in permutation.enumerated() { pcm[frame + lane] = rendered[frame + source] }
+                        }
+                    }
                     clipped += UInt64(pcm.lazy.filter { $0 < -1 || $0 >= 1 }.count)
                     try writer.appendPCM(pcm)
                     try sceneWriter?.append(scene: decoded.scene, at: samples, frameNumber: frame.frameNumber)
@@ -171,7 +181,7 @@ actor DolbyED2DecodeFileWorker {
             try writer.finish(); try sceneWriter?.finish()
             try store.update(active, status: "ready")
             let info = try DolbyEMediaWriter.inspect(partial, format: request.format)
-            guard info.channelCount == channels, info.dataBytes == writer.dataBytes else { throw DolbyEError.malformed("ED2 PCM final validation failed") }
+            guard info.channelCount == channels, info.channelMask == mask, info.dataBytes == writer.dataBytes else { throw DolbyEError.malformed("ED2 PCM final validation failed") }
             for (from, to) in zip(partials, finals) { try FileManager.default.moveItem(at: from, to: to) }
             try store.update(active, status: "completed")
             return result(info)

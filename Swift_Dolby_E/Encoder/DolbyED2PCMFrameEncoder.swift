@@ -13,12 +13,19 @@ public struct DolbyED2PCMFrameEncoder: Codable, Sendable {
 
     public init(frameRate: DolbyEFrameRate = .fps25, ac3Metadata: [DolbyEAC3Metadata]? = nil,
                 spectralShifts: [Int] = Array(repeating: 0, count: 16)) throws {
+        try self.init(frameRate: frameRate, ac3Metadata: ac3Metadata, spectralShifts: spectralShifts, timecode: nil)
+    }
+
+    public init(frameRate: DolbyEFrameRate = .fps25, ac3Metadata: [DolbyEAC3Metadata]? = nil,
+                spectralShifts: [Int] = Array(repeating: 0, count: 16), timecode: DolbyETimecodeClock?) throws {
         guard spectralShifts.count == 16 else { throw DolbyEError.invalidArgument("ED2 spectral normalization requires sixteen signals") }
         self.frameRate = frameRate
         self.metadataClock = DolbyED2MetadataClock(frameRate: frameRate)
         let settings = try Self.monoMetadata(ac3Metadata)
-        first = try DolbyEPCMFrameEncoder(program: .eightMono, frameRate: frameRate, programs: Array(settings.prefix(8)), spectralShifts: Array(spectralShifts.prefix(8)))
-        second = try DolbyEPCMFrameEncoder(program: .eightMono, frameRate: frameRate, programs: Array(settings.suffix(8)), spectralShifts: Array(spectralShifts.suffix(8)))
+        first = try DolbyEPCMFrameEncoder(program: .eightMono, frameRate: frameRate, programs: Array(settings.prefix(8)),
+            spectralShifts: Array(spectralShifts.prefix(8)), timecode: timecode)
+        second = try DolbyEPCMFrameEncoder(program: .eightMono, frameRate: frameRate, programs: Array(settings.suffix(8)),
+            spectralShifts: Array(spectralShifts.suffix(8)), timecode: timecode)
     }
 
     /// One shared setting, eight settings repeated on AES2, or sixteen settings
@@ -105,9 +112,9 @@ public struct DolbyED2PCMFrameEncoder: Codable, Sendable {
         let timing = DolbyECarrierTiming(frameRate: frameRate)
         let leadingWords = timing.referenceOffsetFrames * 2
         let trailingWords = (timing.guardBandFrames - timing.referenceOffsetFrames) * 2
-        let nominal = try DolbyEFrameAllocation(program: .eightMono, rate: frameRate, evolution: true).payloadWords
-        let budget = min(nominal, try timing.maximumPayloadWords(carrierFrames: count) - metadataSizes.max()!)
-        guard budget >= 1024 else { throw DolbyEError.invalidArgument("ED2 metadata cannot fit the video-frame carrier capacity") }
+        let targetPayload = min(timing.nominalPayloadWords, try timing.maximumPayloadWords(carrierFrames: count))
+        let budgets = metadataSizes.map { targetPayload - $0 }
+        guard budgets.allSatisfy({ $0 >= 1024 }) else { throw DolbyEError.invalidArgument("ED2 metadata cannot fit the video-frame carrier capacity") }
         var x = [Double](), y = [Double]()
         x.reserveCapacity(count * 8); y.reserveCapacity(count * 8)
         for sample in stride(from: 0, to: pcm.count, by: 16) {
@@ -117,7 +124,7 @@ public struct DolbyED2PCMFrameEncoder: Codable, Sendable {
         let inputs = [x,y]
         let cores = try DolbyEEncoderWork.map([first,second],parallelism:min(workers,2)) { original,index in
             var codec = original
-            let words = try codec.encode(inputs[index],evolution:true,payloadWordCount:budget,
+            let words = try codec.encode(inputs[index],evolution:true,payloadWordCount:budgets[index],
                 maximumParallelism:workers == 1 ? 1 : max(1,workers/2))
             return (codec,words)
         }
@@ -125,13 +132,14 @@ public struct DolbyED2PCMFrameEncoder: Codable, Sendable {
         var pairs: [[UInt32]] = []
         for index in 0..<2 {
             let start = leadingWords + 4
-            let core = Array(ordinary[index][start..<(start + budget)])
+            let core = Array(ordinary[index][start..<(start + budgets[index])])
             let metadata = try DolbyED2MetadataContainer.encode(scene: alignedScene, duration: count,
                 substreamIndex: index, coreWords: core,programmeLoudness:programmeLoudness)
             guard metadata.count == metadataSizes[index] else { throw DolbyEError.malformed("ED2 metadata capacity changed during authentication") }
             let packet = try DolbyED2MetadataContainer.parse(words: metadata).verifying(coreWords: core)
             guard packet.authenticationVerified else { throw DolbyEError.malformed("ED2 encoded authentication verification failed") }
             let payload = core + metadata
+            guard payload.count == targetPayload else { throw DolbyEError.malformed("ED2 payload does not match the nominal burst length") }
             var pair = Array(repeating: UInt32(0), count: leadingWords)
             pair += [0x6f872000, 0x54e1f000, 0x003c0000, UInt32(payload.count * 20) << 12]
             pair += payload

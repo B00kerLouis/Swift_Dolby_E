@@ -42,6 +42,7 @@ actor DolbyEEncodeFileWorker {
             let source = try DolbyEInputSource(url: inputAccess.url, program: request.program)
             let identity = try source.identity()
             let rate = request.frameRate ?? source.embeddedFrameRate ?? .fps25
+            let timecode = try source.timecodeClock(explicit: request.startTimecode, rate: rate)
             guard existing == nil || existing?.sourceIdentity == identity else {
                 throw DolbyEError.invalidArgument("source identity changed; the saved codec state cannot be resumed against it")
             }
@@ -75,7 +76,7 @@ actor DolbyEEncodeFileWorker {
             guard limiter.groups == router.limitingGroups else { throw DolbyEError.malformed("saved limiter program groups changed") }
             let metadata = try DolbyEEncoding.programMetadata(effectiveRequest, stereoMode: router.stereoMode)
             var codec = try saved?.codec ?? DolbyEPCMFrameEncoder(program: request.program, frameRate: rate,
-                programs: metadata,spectralShifts:loudnessPlan?.spectralShifts ?? Array(repeating:0,count:8))
+                programs: metadata, spectralShifts: loudnessPlan?.spectralShifts ?? Array(repeating: 0, count: 8), timecode: timecode)
             var frames = saved?.videoFrames ?? 0
             var tail = saved?.tailFrames ?? 1
             var profiling = saved?.profiling ?? (loudnessPlan?.spectralShifts == nil)
@@ -137,7 +138,7 @@ actor DolbyEEncodeFileWorker {
                 }
                 guard try source.identity() == identity else { throw DolbyEError.invalidArgument("source changed during spectral profiling") }
                 codec = try DolbyEPCMFrameEncoder(program: request.program, frameRate: rate, programs: metadata,
-                    spectralShifts: DolbyEPCMFrameEncoder.normalizationShifts(peaks: spectralPeaks))
+                    spectralShifts: DolbyEPCMFrameEncoder.normalizationShifts(peaks: spectralPeaks), timecode: timecode)
                 router = try DolbyEEncodingRouter(source: source, request: request)
                 limiter = try DolbyETruePeakLimiter(groups: router.limitingGroups)
                 try source.seek(toFrame: 0)

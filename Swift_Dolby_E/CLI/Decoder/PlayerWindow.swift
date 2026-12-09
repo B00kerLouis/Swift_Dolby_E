@@ -254,7 +254,8 @@ private struct DolbyEPlayerView: View {
             }
             Spacer()
             if let snapshot = model.snapshot, let program = snapshot.program, let rate = snapshot.frameRate {
-                Text("\(snapshot.encodeVision == .ed2 ? "ED2" : program.rawValue)  ·  \(rate.rawValue) fps\n48 kHz  ·  20-bit carrier")
+                let timecode = snapshot.firstTimecode.map { "\nStart TC \($0)" } ?? ""
+                Text("\(snapshot.encodeVision == .ed2 ? "ED2" : program.rawValue)  ·  \(rate.rawValue) fps\n48 kHz  ·  20-bit carrier\(timecode)")
                     .font(.system(.caption, design: .monospaced)).multilineTextAlignment(.trailing).foregroundStyle(.secondary)
             }
     }

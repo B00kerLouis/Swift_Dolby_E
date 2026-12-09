@@ -52,10 +52,11 @@ actor DolbyED2EncodeFileWorker {
             let identity = try source.identity()
             guard existing == nil || existing?.sourceIdentity == identity else { throw DolbyEError.invalidArgument("ED2 master or sidecar identity changed") }
             let rate = request.frameRate ?? source.embeddedFrameRate ?? .fps25
+            let timecode = try source.timecodeClock(explicit: request.startTimecode, rate: rate)
             var router = saved?.router ?? DolbyED2SceneRouter(dialogueSource: request.dialogueSource, inputLayout: request.inputLayout)
             var limiter = try saved?.limiter ?? DolbyETruePeakLimiter(groups: [Array(0..<16)], channelCount: 16)
             guard limiter.channelCount == 16, limiter.groups == [Array(0..<16)] else { throw DolbyEError.malformed("ED2 limiter checkpoint has a different signal graph") }
-            var codec = try saved?.codec ?? DolbyED2PCMFrameEncoder(frameRate: rate, ac3Metadata: request.ac3Metadata)
+            var codec = try saved?.codec ?? DolbyED2PCMFrameEncoder(frameRate: rate, ac3Metadata: request.ac3Metadata, timecode: timecode)
             // Validate actual scene admission before creating any output.
             if saved == nil { _ = try source.peekED2(maxFrames: 256, router: router) }
             if let saved { try source.seek(toFrame: saved.sourcePosition) }
@@ -92,7 +93,9 @@ actor DolbyED2EncodeFileWorker {
             let recoverableFinalURLs = usesLegacyPublication ? legacyFinalURLs : finalURLs
             active.partialPath = partial.path
             let loudnessPlan=try DolbyEOfflineLoudnessPreparation.run(request,sourceURL:input.url,outputURL:requestedOutput,directory:store.directory,progress:reporter)
-            if saved==nil,let shifts=loudnessPlan?.spectralShifts {codec=try .init(frameRate:rate,ac3Metadata:request.ac3Metadata,spectralShifts:shifts)}
+            if saved == nil, let shifts = loudnessPlan?.spectralShifts {
+                codec = try .init(frameRate: rate, ac3Metadata: request.ac3Metadata, spectralShifts: shifts, timecode: timecode)
+            }
             var programmeProcessor=try saved?.loudnessProcessor ?? (loudnessPlan?.settings.mode == .normalize ? loudnessPlan?.processor(request:request):nil)
             var frames = saved?.videoFrames ?? 0, tail = saved?.tailFrames ?? 1
             var profiling = saved?.profiling ?? (loudnessPlan?.spectralShifts == nil)
@@ -173,7 +176,7 @@ actor DolbyED2EncodeFileWorker {
                 }
                 guard try source.identity() == identity else { throw DolbyEError.invalidArgument("ED2 master changed during spectral profiling") }
                 let shifts = try DolbyEPCMFrameEncoder.normalizationShifts(peaks: spectralPeaks)
-                codec = try DolbyED2PCMFrameEncoder(frameRate: rate, ac3Metadata: request.ac3Metadata, spectralShifts: shifts)
+                codec = try DolbyED2PCMFrameEncoder(frameRate: rate, ac3Metadata: request.ac3Metadata, spectralShifts: shifts, timecode: timecode)
                 router = DolbyED2SceneRouter(dialogueSource: request.dialogueSource, inputLayout: request.inputLayout)
                 limiter = try DolbyETruePeakLimiter(groups: [Array(0..<16)], channelCount: 16)
                 try source.seek(toFrame: 0)
